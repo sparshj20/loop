@@ -109,6 +109,13 @@ def test_raised_by_only_for_others():
     assert "Raised by" not in L.render_body(d, "r", [], "k")
 
 
+def test_body_says_created_by_loop_and_keeps_key():
+    d = L.IssueDraft(title="t", summary="s", steps=[], expected="", actual="", label="bug")
+    footer = L.render_body(d, "r", [], "wa-burst-K1", "Alex@Acme").splitlines()[-1]
+    assert L.CREATED_BY == "Created by Loop"
+    assert footer.startswith("_Created by Loop from WhatsApp group") and "`wa-burst-K1`" in footer
+
+
 def test_mask_number_hides_full_phone():
     assert L.mask_number("910000001234") == "+91…1234"
 

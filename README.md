@@ -12,6 +12,12 @@ Loop takes your messages from up to 2 minutes before the tag until your first 75
 
 Each `@loop` tag makes one issue. If you tag twice before pausing, you get two issues. Claude Haiku looks at your other messages and screenshots and decides which tag each one belongs to, or leaves it out as chatter.
 
+## Fix-plans (optional)
+
+Loop can also ask Claude Opus to read your repo and post a fix-plan on each issue it creates. The plan says where the fix lies, why the problem happens and what to change, in plain words and at most 50 lines. It never changes code.
+
+Once an hour, `planner.py` finds new issues that say "Created by Loop" and were opened by Loop's GitHub account. It plans them one by one, at most 10 a day. Claude runs on this machine through Claude Code with your Claude subscription (`claude setup-token`), not an API key, and can only read files in a private clone of the repo. To plan an issue again, run `.venv/bin/python planner.py --issue 42`. Setup: steps 10–12 in [AGENTS.md](AGENTS.md).
+
 ## Setup
 
 You need Python 3.10+, Go 1.26+ with a C compiler (the bridge uses SQLite), tmux, and the GitHub CLI (`gh`).
@@ -40,4 +46,5 @@ Run the tests with `.venv/bin/python -m pytest -q`. For a step-by-step setup tha
 - The bridge stores messages from your one group only (`WHATSAPP_ALLOWED_CHATS`).
 - Loop sends the tagged messages to the Anthropic API to draft the issue.
 - Issues contain the original messages and the sender's contact name, never a full phone number. Screenshots go to an `issue-media` branch in `REPO`. If `REPO` is public, so are they.
-- `.env`, `state.json` and the logs stay on your machine and are gitignored.
+- The fix-planner sends the issue text and the repo files Claude reads to Anthropic through Claude Code, under your subscription. Its log keeps issue numbers and outcomes only.
+- `.env`, `state.json`, `planner_state.json`, the `repos/` clone and the logs stay on your machine and are gitignored.

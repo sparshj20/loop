@@ -42,6 +42,7 @@ DRY_RUN = os.getenv("DRY_RUN", "0") == "1"
 STATE_FILE = HERE / "state.json"
 REPLY_SIGNATURE = os.getenv("REPLY_SIGNATURE", "-loop")
 REPLY_PREFIX = "✅ Logged"
+CREATED_BY = "Created by Loop"  # planner.py plans only issues with this text
 
 TRIGGER = re.compile(r"@loop\b", re.IGNORECASE)  # anyone in the group can tag it
 BOT_REPLY = re.compile(rf"^{REPLY_PREFIX} #\d+: .*\nhttps://github\.com/\S+/issues/\d+\n{REPLY_SIGNATURE}$", re.DOTALL)
@@ -237,7 +238,7 @@ def render_body(d: IssueDraft, raw: str, media_md: list[str], key: str, raised_b
         parts.append("### Screenshots / media\n" + "\n\n".join(media_md))
     parts.append("<details><summary>Original WhatsApp messages</summary>\n\n```\n"
                  + raw.replace("```", "'''") + "\n```\n</details>")
-    parts.append(f"_Logged from WhatsApp group “{GROUP_NAME}” by {raised_by or 'the reporter'}._ `{key}`")
+    parts.append(f"_{CREATED_BY} from WhatsApp group “{GROUP_NAME}”, raised by {raised_by or 'the reporter'}._ `{key}`")
     return "\n\n".join(parts)
 
 

@@ -5,3 +5,10 @@ state.tmp
 *.log
 __pycache__/
 .pytest_cache/
+planner_state.json
+planner_state.tmp
+planner.log.1
+planner_dryrun/
+repos/
+.env.*
+!.env.example
