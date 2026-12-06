@@ -21,6 +21,7 @@ Once an hour, `planner.py` finds new issues that say "Created by Loop" and were 
 ## Setup
 
 You need Python 3.10+, Go 1.26+ with a C compiler (the bridge uses SQLite), tmux, and the GitHub CLI (`gh`).
+For fix-plans you also need Claude Code 2.1.248+ and a Claude Pro, Max, Ultra, Team or Enterprise plan.
 
 1. Clone Loop with the WhatsApp bridge, then install it:
    ```bash

@@ -16,6 +16,7 @@ Instructions for coding agents that set up or change Loop. Read `README.md` firs
 Do the steps in order. Each step ends with a check; do not continue until it passes.
 
 1. Check the prerequisites: Python 3.10+, Go 1.26+, a C compiler (`gcc`), tmux, and `gh`.
+   Fix-plans (optional, steps 10–12) also need Claude Code 2.1.248+ (`claude`) and a Claude Pro, Max, Ultra, Team or Enterprise plan.
    → check: `python3 --version; go version; gcc --version; tmux -V; gh --version` all print versions.
 2. Fetch the bridge and install Python packages:
    ```bash
