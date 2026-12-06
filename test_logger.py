@@ -131,8 +131,8 @@ def d(title="t"):
 
 def test_haiku_decides_which_tag_each_message_belongs_to():
     # A screenshot sent before the second tag belongs to it, not to the first tag.
-    burst = [m(1, 0, "@loop cart idea", "image"), m(2, 20, "lunch?"), m(3, 40, "", "image"),
-             m(4, 53, "@loop paytm text")]
+    burst = [m(1, 0, "@loop logo idea", "image"), m(2, 20, "lunch?"), m(3, 40, "", "image"),
+             m(4, 53, "@loop footer text")]
     got = L.assign_messages(burst, {2: 0, 3: 4}, judged={1, 2, 3, 4})
     assert got == {1: [1], 4: [3, 4]}  # chatter [2] is in neither issue
 
@@ -156,7 +156,7 @@ def test_fallback_puts_each_message_with_the_nearest_earlier_tag():
 
 
 def test_two_tags_in_one_burst_wait_for_silence_together():
-    msgs = [m(1, 0, "@loop cart idea", "image"), m(2, 53, "@loop paytm text", "image")]
+    msgs = [m(1, 0, "@loop logo idea", "image"), m(2, 53, "@loop footer text", "image")]
     assert L.pick_burst(msgs, set(), now=60) is None
     assert [x["id"] for x in L.pick_burst(msgs, set(), now=53 + L.SILENCE_SEC)] == ["1", "2"]
 
@@ -192,22 +192,22 @@ def fake_io(monkeypatch, tmp_path, drafts):
 
 
 def test_two_tags_make_two_issues_each_with_its_own_screenshot(monkeypatch, tmp_path):
-    # Real case: two tagged screenshots 53 s apart became one issue (#360).
-    burst = [m("T1", 0, "final cart image like uber @loop", "image"),
-             m("T2", 53, "@loop paytm upi redundant text", "image")]
-    created = fake_io(monkeypatch, tmp_path, ({1: d("Cart image"), 2: d("Paytm text")}, {}))
+    # Two tagged screenshots 53 s apart once became one issue.
+    burst = [m("T1", 0, "header logo is blurry @loop", "image"),
+             m("T2", 53, "@loop footer link is broken", "image")]
+    created = fake_io(monkeypatch, tmp_path, ({1: d("Logo issue"), 2: d("Footer issue")}, {}))
     results = L.log_burst(burst, "jid", client=object())
-    assert [r[2] for r in results] == ["Cart image", "Paytm text"]
+    assert [r[2] for r in results] == ["Logo issue", "Footer issue"]
     (t1, b1), (t2, b2) = created
-    assert "(T1)" in b1 and "(T2)" not in b1 and "`wa-burst-T1`" in b1 and "paytm" not in b1
-    assert "(T2)" in b2 and "(T1)" not in b2 and "`wa-burst-T2`" in b2 and "uber" not in b2
+    assert "(T1)" in b1 and "(T2)" not in b1 and "`wa-burst-T1`" in b1 and "footer" not in b1
+    assert "(T2)" in b2 and "(T1)" not in b2 and "`wa-burst-T2`" in b2 and "blurry" not in b2
 
 
 def test_model_failure_still_makes_one_issue_per_tag(monkeypatch, tmp_path):
-    burst = [m("T1", 0, "@loop cart idea"), m("S1", 10, "", "image"), m("T2", 53, "@loop paytm text")]
+    burst = [m("T1", 0, "@loop logo idea"), m("S1", 10, "", "image"), m("T2", 53, "@loop footer text")]
     created = fake_io(monkeypatch, tmp_path, RuntimeError("api down"))
     L.log_burst(burst, "jid", client=object())
-    assert [t for t, _ in created] == ["cart idea", "paytm text"]
+    assert [t for t, _ in created] == ["logo idea", "footer text"]
     assert "(S1)" in created[0][1] and "(S1)" not in created[1][1]
 
 
@@ -247,14 +247,14 @@ def test_typed_number_inside_a_cut_message_does_not_count_as_shown():
 
 
 def test_tag_cut_from_the_prompt_gets_a_plain_text_issue(monkeypatch, tmp_path):
-    burst = [m("T1", 0, "@loop cart idea"), m("F1", 10, "x" * (L.MAX_PROMPT_CHARS + 10)),
-             m("T2", 53, "@loop paytm text")]
+    burst = [m("T1", 0, "@loop logo idea"), m("F1", 10, "x" * (L.MAX_PROMPT_CHARS + 10)),
+             m("T2", 53, "@loop footer text")]
     seen = {}
     def draft(client, blocks, tags, ask):
         seen["tags"] = tags
-        return {3: d("Paytm text")}, {}
+        return {3: d("Footer text")}, {}
     created = fake_io(monkeypatch, tmp_path, None)
     monkeypatch.setattr(L, "draft_issues", draft)
     L.log_burst(burst, "jid", client=object())
     assert seen["tags"] == [3]  # Haiku only writes issues for tags it can see
-    assert [t for t, _ in created] == ["cart idea", "Paytm text"]
+    assert [t for t, _ in created] == ["logo idea", "Footer text"]
