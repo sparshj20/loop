@@ -5,8 +5,9 @@ Instructions for coding agents that set up or change Loop. Read `README.md` firs
 ## Layout
 
 - `logger.py`: the whole logger. It polls the bridge database, groups a sender's messages into bursts, asks Claude Haiku to draft one issue per `@loop` tag, creates the issues with `gh`, and replies in the group.
-- `test_logger.py`: unit tests. They call no network.
-- `start.sh`: starts the bridge and the logger in tmux session `wa-issues`, each restarting on exit.
+- `planner.py`: the optional fix-planner. Once an hour it finds new issues Loop created, runs Claude Code headless (Opus, read-only) on a clone of `REPO` in `repos/`, and posts a short fix-plan comment. Design: `docs/plans/issue-fix-planner.md`.
+- `test_logger.py`, `test_planner.py`: unit tests. They call no network.
+- `start.sh`: starts the bridge, the logger and (if `PLANNER_ENABLED=1`) the planner in tmux session `wa-issues`, each restarting on exit.
 - `whatsapp-mcp/`: git submodule with the WhatsApp bridge (Go). Change it in its own repo, then update the submodule pointer here.
 - `.env`: local settings and secrets. Gitignored. Template: `.env.example`.
 
@@ -50,6 +51,19 @@ Do the steps in order. Each step ends with a check; do not continue until it pas
 9. Go live: set `DRY_RUN=0` in `.env`, then restart the logger (`tmux send-keys -t wa-issues:logger C-c`).
    → check: the next tagged message creates a real issue and a reply in the group.
 
+Steps 10–12 are optional. They turn on fix-plans: Claude Opus reads `REPO` and comments a plan on each new Loop issue, using the human's Claude subscription (not an API key).
+
+10. Check Claude Code and create the subscription token. The human runs `claude setup-token` (needs a Pro, Max, Ultra, Team or Enterprise plan) and pastes the token into `.env` as `CLAUDE_CODE_OAUTH_TOKEN`. Set `PLANNER_ENABLED=1` and keep `PLANNER_DRY_RUN=1`. Never print the token.
+    → check: `claude --version` prints 2.1.248 or later.
+11. Dry run on one Loop issue (an issue whose body says "Created by Loop"):
+    ```bash
+    .venv/bin/python planner.py --issue <number>
+    ```
+    The first run clones `REPO` into `repos/`.
+    → check: `planner_dryrun/<number>.md` exists, has at most 50 lines, and names files, a cause and steps without code. `planner.log` shows `dry-run` and no issue text.
+12. Go live: set `PLANNER_DRY_RUN=0`, then run `./start.sh` (it adds only the missing `planner` window).
+    → check: `planner.log` shows `planning Loop issues`, and the next Loop issue gets a fix-plan comment within about an hour.
+
 ## Work rules
 
 - Run `.venv/bin/python -m pytest -q` before and after every change. All tests must pass.
@@ -57,3 +71,4 @@ Do the steps in order. Each step ends with a check; do not continue until it pas
 - Privacy comes first. Never commit `.env`, `state.json`, logs, or `whatsapp-mcp/whatsapp-bridge/store/`. Never put names, phone numbers, group IDs, message text or tokens into code, tests, commits or logs. Use obviously fake values in tests.
 - The model's answer format (`burst_schema`) and its thinking setting were chosen by testing against real bursts. If you change either, or the prompt (`SYSTEM`), rerun such a test in `DRY_RUN=1` mode, several runs per case, before shipping.
 - Logging must never lose an issue. If the model call fails, the fallback in `log_burst` still creates one issue per tag.
+- The planner must stay read-only. Do not add tools, `Bash`, write access or network access to `claude_cmd`, and do not remove `--restricted`. If you change `claude_cmd`, `SYSTEM` or `SCHEMA` in `planner.py`, rerun the hostile-issue test from the plan (section 3) before shipping.
