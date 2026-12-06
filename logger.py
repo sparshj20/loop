@@ -16,7 +16,7 @@ from typing import Literal
 import anthropic
 import httpx
 from dotenv import dotenv_values, load_dotenv
-from pydantic import BaseModel
+from pydantic import BaseModel, create_model
 
 HERE = Path(__file__).resolve().parent
 load_dotenv(HERE / ".env")
@@ -47,6 +47,8 @@ TRIGGER = re.compile(r"@loop\b", re.IGNORECASE)  # anyone in the group can tag i
 BOT_REPLY = re.compile(rf"^{REPLY_PREFIX} #\d+: .*\nhttps://github\.com/\S+/issues/\d+\n{REPLY_SIGNATURE}$", re.DOTALL)
 IGNORED_TYPES = {"reaction"}
 LABELS = ("bug", "enhancement", "question", "documentation")
+IMAGE_TYPES = {".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".png": "image/png", ".webp": "image/webp",
+               ".gif": "image/gif"}
 
 log = logging.getLogger("issue-logger")
 
@@ -58,17 +60,20 @@ class IssueDraft(BaseModel):
     expected: str
     actual: str
     label: Literal["bug", "enhancement", "question", "documentation"]
-    relevant: list[int] = []  # numbers of the messages that belong to this issue
 
 
 SYSTEM = (
-    "You turn a team member's short WhatsApp messages into one GitHub issue for the "
-    f"{PROJECT_NAME + ' ' if PROJECT_NAME else ''}project. Use only facts in the messages; never invent details. Leave a field "
-    "as an empty string or empty list when the messages do not say it. Title: under 70 "
-    "characters, specific. Summary: 1-3 sentences. Ignore the tag '@loop'. "
-    "Screenshots are attached separately; '[image]' marks where one was sent. Messages are "
-    "numbered like [3]; in 'relevant', list the numbers of the messages about this issue. "
-    "Keep unrelated chatter out of 'relevant' and out of every other field."
+    "You turn a team member's short WhatsApp messages into GitHub issues for the "
+    f"{PROJECT_NAME + ' ' if PROJECT_NAME else ''}project. Messages are numbered like [3]; a "
+    "screenshot follows the message that "
+    "sent it. Each message marked (TAG) asks for one issue: 'issue_for_3' is the issue for "
+    "tagged message [3], covering everything that message raises. For each 'tag_for_message_N' "
+    "field, give the tag number of the issue that message [N] is about, or 0 if it is unrelated "
+    "chatter; judge by content, not position: a screenshot often comes just before the tag it "
+    "belongs to. Write each issue only from its own messages and screenshots; "
+    "never invent details. Leave a field as an empty string or empty list when the messages do "
+    "not say it. Title: under 70 characters, specific. Summary: 1-3 sentences. Ignore the tag "
+    "'@loop'."
 )
 
 
@@ -139,7 +144,7 @@ def numbered_text(burst: list[dict]) -> str:
 
 
 def shown_numbers(burst: list[dict]) -> set[int]:
-    """Numbers of the messages that fit whole in the prompt; prompt_text cuts from the start."""
+    """Numbers of the messages that fit whole in the prompt; it keeps the end, where the tags are."""
     cut = max(0, len(numbered_text(burst)) - MAX_PROMPT_CHARS)
     shown, pos = set(), 0
     for i, m in enumerate(burst, 1):
@@ -150,24 +155,68 @@ def shown_numbers(burst: list[dict]) -> set[int]:
     return shown
 
 
-def keep_relevant(burst: list[dict], relevant: list[int], shown: set[int] | None = None) -> list[dict]:
-    """The model's pick, plus what it could not judge (the tag, captionless media, text cut
-    from the prompt); everything if the pick is unusable."""
-    shown = set(range(1, len(burst) + 1)) if shown is None else shown
-    if not relevant or not set(relevant) <= shown:
-        return burst
-    return [m for i, m in enumerate(burst, 1) if i in relevant or i not in shown
-            or is_trigger(m["content"]) or (m["media_type"] and not m["content"].strip())]
+def tag_numbers(burst: list[dict]) -> list[int]:
+    return [i for i, m in enumerate(burst, 1) if is_trigger(m["content"])]
 
 
-def prompt_text(text: str) -> str:
-    # Keep the end: the trigger and follow-ups come last in a burst.
-    return text if len(text) <= MAX_PROMPT_CHARS else "…" + text[-MAX_PROMPT_CHARS:]
+def nearest_tag(i: int, tags: list[int]) -> int:
+    """The last tag at or before message i; look-back messages go to the first tag."""
+    return max((t for t in tags if t <= i), default=tags[0])
 
 
-def burst_key(burst: list[dict]) -> str:
-    trigger = next(m for m in burst if is_trigger(m["content"]))
-    return "wa-burst-" + re.sub(r"[^A-Za-z0-9]", "", trigger["id"])
+def nearest_tag_assignment(burst: list[dict]) -> dict[int, list[int]]:
+    tags = tag_numbers(burst)
+    out: dict[int, list[int]] = {t: [] for t in tags}
+    for i in range(1, len(burst) + 1):
+        out[nearest_tag(i, tags)].append(i)
+    return out
+
+
+def burst_schema(tags: list[int], ask: list[int]) -> type[BaseModel]:
+    """Answer format for one burst: exactly one issue per tag, exactly one owner per untagged
+    message (a tag number, or 0 for chatter), so the model cannot split or double-claim."""
+    owner = Literal[tuple([0, *tags])]  # type: ignore[valid-type]
+    # Owners come first, so the model decides where each message goes before writing issues.
+    return create_model("BurstDrafts", **{f"tag_for_message_{i}": (owner, ...) for i in ask},
+                        **{f"issue_for_{t}": (IssueDraft, ...) for t in tags})
+
+
+def assign_messages(burst: list[dict], owners: dict[int, int], judged: set[int]) -> dict[int, list[int]]:
+    """Message numbers per tag: the model's owner for messages it judged (0 = left out), the
+    nearest earlier tag for the rest."""
+    tags = tag_numbers(burst)
+    out: dict[int, list[int]] = {t: [] for t in tags}
+    for i in range(1, len(burst) + 1):
+        if i in out:
+            owner = i
+        elif i in judged and i in owners:
+            owner = owners[i]
+        else:
+            owner = nearest_tag(i, tags)
+        if owner:
+            out[owner].append(i)
+    return out
+
+
+def image_block(path: Path) -> dict:
+    return {"type": "image", "source": {"type": "base64", "media_type": IMAGE_TYPES[path.suffix.lower()],
+                                       "data": base64.b64encode(path.read_bytes()).decode()}}
+
+
+def prompt_blocks(burst: list[dict], shown: set[int], images: dict[int, Path]) -> list[dict]:
+    """Numbered messages that fit in the prompt, tags marked, each screenshot after its message."""
+    blocks = []
+    for i, m in enumerate(burst, 1):
+        if i in shown and (line := burst_text([m])):
+            mark = " (TAG)" if is_trigger(m["content"]) else ""
+            blocks.append({"type": "text", "text": f"[{i}]{mark} {line}"})
+            if i in images:
+                blocks.append(image_block(images[i]))
+    return blocks
+
+
+def burst_key(tag: dict) -> str:
+    return "wa-burst-" + re.sub(r"[^A-Za-z0-9]", "", tag["id"])
 
 
 def fallback_draft(text: str) -> IssueDraft:
@@ -307,21 +356,24 @@ def upload_media(path: Path, msg_id: str, media_type: str) -> str:
     return f"![screenshot]({url})" if media_type in ("image", "sticker") else f"[{media_type}: {path.name}]({url})"
 
 
-def draft_issue(client: anthropic.Anthropic, text: str) -> IssueDraft:
+def draft_issues(client: anthropic.Anthropic, blocks: list[dict], tags: list[int],
+                 ask: list[int]) -> tuple[dict[int, IssueDraft], dict[int, int]]:
+    """Drafts per tag, and the owning tag (0 = chatter) of each untagged message in ask."""
     resp = client.messages.parse(
         model=MODEL,
-        max_tokens=700,
-        thinking={"type": "disabled"},
-        output_config={"effort": "low"},
+        max_tokens=4000 + 700 * len(tags),  # thinking counts toward this
+        output_config={"effort": "low"},  # thinking stays on: without it, screenshots go to the wrong tag
         system=SYSTEM,
-        messages=[{"role": "user", "content": prompt_text(text)}],
-        output_format=IssueDraft,
+        messages=[{"role": "user", "content": blocks}],
+        output_format=burst_schema(tags, ask),
     )
     u = resp.usage
     log.info("claude usage: in=%s out=%s stop=%s", u.input_tokens, u.output_tokens, resp.stop_reason)
     if resp.stop_reason != "end_turn" or resp.parsed_output is None:
         raise RuntimeError(f"no usable draft (stop_reason={resp.stop_reason})")
-    return resp.parsed_output
+    out = resp.parsed_output
+    return ({t: getattr(out, f"issue_for_{t}") for t in tags},
+            {i: getattr(out, f"tag_for_message_{i}") for i in ask})
 
 
 def find_issue(key: str) -> tuple[int, str, str] | None:
@@ -341,48 +393,78 @@ def create_issue(d: IssueDraft, body: str) -> tuple[int, str]:
     return int(url.rstrip("/").rsplit("/", 1)[-1]), url
 
 
-def log_burst(burst: list[dict], jid: str, client) -> tuple[int, str, str] | None:
-    key = burst_key(burst)
-    if not DRY_RUN and (found := find_issue(key)):
-        log.info("issue for %s already exists: %s", key, found[1])
-        return found
-    text = burst_text(burst)
-    prompt = prompt_text(numbered_text(burst))
-    try:
-        draft = draft_issue(client, prompt) if client else fallback_draft(text)
-    except Exception as e:  # never lose an issue because the model call failed
-        log.warning("claude failed, using raw text: %s", e)
-        draft = fallback_draft(text)
-    kept = keep_relevant(burst, draft.relevant, shown_numbers(burst))
-    if len(kept) < len(burst):
-        log.info("left out %d unrelated message(s)", len(burst) - len(kept))
-    text = burst_text(kept)
-    if not draft.title.strip():  # GitHub rejects issues without a title
-        draft.title = fallback_draft(text).title
+def log_burst(burst: list[dict], jid: str, client) -> list[tuple[int, str, str]]:
+    """One issue per tag in the burst; the model decides which other messages go with each tag."""
+    tags = tag_numbers(burst)
+    found = {} if DRY_RUN else {t: find_issue(burst_key(burst[t - 1])) for t in tags}
+    if found and all(found.values()):
+        log.info("issues for this burst already exist: %s", ", ".join(f[1] for f in found.values()))
+        return [found[t] for t in tags]
 
-    media_md = []
-    for m in kept:
-        if not m["media_type"]:
-            continue
+    paths, errors = {}, {}
+    for i, m in enumerate(burst, 1):
+        if m["media_type"]:
+            try:
+                paths[i] = download_media(m["id"], jid)
+            except Exception as e:
+                log.warning("media %s failed: %s", m["id"], e)
+                errors[i] = e
+    images = {i: p for i, p in paths.items()
+              if burst[i - 1]["media_type"] in ("image", "sticker") and p.suffix.lower() in IMAGE_TYPES}
+    shown = shown_numbers(burst)
+    # A captionless file the model could not see is not its call.
+    judged = {i for i in shown if not (burst[i - 1]["media_type"] and not burst[i - 1]["content"].strip()
+                                       and i not in images)}
+    drafts, assignment = {}, nearest_tag_assignment(burst)
+    seen_tags = [t for t in tags if t in shown]  # a tag cut from the prompt gets a plain-text issue
+    if client and seen_tags:
+        ask = sorted(judged - set(tags))
         try:
-            path = download_media(m["id"], jid)
-            if DRY_RUN:
-                media_md.append(f"(dry run) would upload {path}")
-            else:
-                ensure_media_branch()
-                media_md.append(upload_media(path, m["id"], m["media_type"]))
-        except Exception as e:
-            log.warning("media %s failed: %s", m["id"], e)
-            media_md.append(f"_A {m['media_type']} could not be attached ({e})._")
+            drafts, owners = draft_issues(client, prompt_blocks(burst, shown, images), seen_tags, ask)
+            assignment = assign_messages(burst, owners, judged)
+        except Exception as e:  # never lose an issue because the model call failed
+            log.warning("claude failed, using raw text: %s", e)
 
+    left_out = len(burst) - sum(len(nums) for nums in assignment.values())
+    if left_out:
+        log.info("left out %d unrelated message(s)", left_out)
     raised_by = "" if burst[0]["from_me"] else contact_name(burst[0]["sender"])
-    body = render_body(draft, text, media_md, key, raised_by)
-    if DRY_RUN:
-        log.info("DRY RUN issue:\nTITLE: %s\nLABEL: %s\n%s", draft.title, draft.label, body)
-        return None
-    number, url = create_issue(draft, body)
-    log.info("created issue #%s %s", number, url)
-    return number, url, draft.title
+    results = []
+    for t in tags:
+        if found.get(t):
+            log.info("issue for %s already exists: %s", burst_key(burst[t - 1]), found[t][1])
+            results.append(found[t])
+            continue
+        kept = [burst[i - 1] for i in assignment[t]]
+        text = burst_text(kept)
+        draft = drafts.get(t) or fallback_draft(text)
+        if not draft.title.strip():  # GitHub rejects issues without a title
+            draft.title = fallback_draft(text).title
+        media_md = []
+        for i in assignment[t]:
+            m = burst[i - 1]
+            if i in errors:
+                media_md.append(f"_A {m['media_type']} could not be attached ({errors[i]})._")
+            elif i not in paths:
+                continue
+            elif DRY_RUN:
+                media_md.append(f"(dry run) would upload {paths[i]}")
+            else:
+                try:
+                    ensure_media_branch()
+                    media_md.append(upload_media(paths[i], m["id"], m["media_type"]))
+                except Exception as e:
+                    log.warning("media %s failed: %s", m["id"], e)
+                    media_md.append(f"_A {m['media_type']} could not be attached ({e})._")
+        key = burst_key(burst[t - 1])
+        body = render_body(draft, text, media_md, key, raised_by)
+        if DRY_RUN:
+            log.info("DRY RUN issue:\nTITLE: %s\nLABEL: %s\n%s", draft.title, draft.label, body)
+            continue
+        number, url = create_issue(draft, body)
+        log.info("created issue #%s %s", number, url)
+        results.append((number, url, draft.title))
+    return results
 
 
 def flush_replies(state: dict, jid: str) -> None:
@@ -418,15 +500,14 @@ def main() -> None:
                     state["day"], state["count"] = today, 0
                 if state["count"] >= MAX_ISSUES_PER_DAY:
                     log.warning("daily limit reached; skipping burst")
-                    result = None
+                    results = []
                 else:
-                    result = log_burst(burst, jid, client)
+                    results = log_burst(burst, jid, client)
                 state["processed"].update({m["id"]: m["ts"] for m in burst})
                 # Other senders may still be mid-burst, so only forget what is a day old.
                 state["since"] = max(state["since"], time.time() - KEEP_SEC)
-                if result:
-                    state["count"] += 1
-                    state["pending_replies"].append(reply_text(result[0], result[2], result[1]))
+                state["count"] += len(results)
+                state["pending_replies"] += [reply_text(n, title, url) for n, url, title in results]
                 save_state(state)
                 flush_replies(state, jid)
         except Exception as e:
