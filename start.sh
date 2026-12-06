@@ -5,8 +5,10 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 SESSION=wa-issues
-BRIDGE_DIR="$(cd ../whatsapp-mcp/whatsapp-bridge && pwd)"
 env_get() { { grep -E "^$1=" .env 2>/dev/null || true; } | tail -1 | cut -d= -f2-; }
+BRIDGE_DIR="$(env_get BRIDGE_DIR)"; BRIDGE_DIR="${BRIDGE_DIR:-whatsapp-mcp/whatsapp-bridge}"
+[ -x "$BRIDGE_DIR/whatsapp-bridge" ] || { echo "Build the bridge first: cd $BRIDGE_DIR && go build -o whatsapp-bridge ."; exit 1; }
+BRIDGE_DIR="$(cd "$BRIDGE_DIR" && pwd)"
 ALLOWED_CHATS="$(env_get GROUP_JID)"  # the bridge stores nothing but this group
 [ -n "$ALLOWED_CHATS" ] || { echo "Set GROUP_JID in .env (see .env.example)"; exit 1; }
 DEVICE_NAME="$(env_get WHATSAPP_DEVICE_NAME)"; DEVICE_NAME="${DEVICE_NAME:-loop}"

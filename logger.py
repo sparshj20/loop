@@ -21,7 +21,7 @@ from pydantic import BaseModel, create_model
 HERE = Path(__file__).resolve().parent
 load_dotenv(HERE / ".env")
 
-BRIDGE_DIR = Path(os.getenv("BRIDGE_DIR", HERE.parent / "whatsapp-mcp/whatsapp-bridge"))
+BRIDGE_DIR = Path(os.getenv("BRIDGE_DIR", HERE / "whatsapp-mcp/whatsapp-bridge"))
 MSG_DB = BRIDGE_DIR / "store/messages.db"
 CONTACTS_DB = BRIDGE_DIR / "store/whatsapp.db"
 TOKEN_FILE = BRIDGE_DIR / "store/.bridge-token"
